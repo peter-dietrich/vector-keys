@@ -50,6 +50,9 @@ struct PracticeSettings: Equatable {
     var reading: ReadingBand = .words
     var lesson = 0
     var practiceKeys: [String] = []
+    var theme: AcademyTheme = .fleet
+    var challenge: ChallengeBand = .standard
+    var variation: UInt64 = 0
     static func defaults(for mode: Experience) -> PracticeSettings {
         var s = PracticeSettings(); s.experience = mode
         s.showHints = mode != .arcade
@@ -58,7 +61,7 @@ struct PracticeSettings: Equatable {
         return s
     }
 }
-struct GridPoint: Equatable { var x: Int; var y: Int }
+struct GridPoint: Hashable { var x: Int; var y: Int }
 struct KeyResult: Identifiable, Equatable, Codable {
     let key: String
     var presented = 0
@@ -73,6 +76,8 @@ struct SessionStats: Equatable {
     var keys: [String:KeyResult] = [:]
     var wrongKeys = 0
     var score = 0
+    var streak = 0
+    var bestStreak = 0
     var completedMissions = 0
     var moves = 0
     var blocked = 0
@@ -100,6 +105,13 @@ struct KeysEngine {
     private var deck: [String] = []
     private(set) var phrase = ""
     private var phrases: [String] = []
+    private var puzzles: [WordPuzzle] = []
+    private(set) var wordPuzzle: WordPuzzle?
+    private(set) var obstacles: Set<GridPoint> = []
+    private var route: [GridPoint] = Self.beacons
+    private(set) var songTitle = ""
+    private var songTitles: [String] = []
+    private(set) var targets: [String] = []
     private var cursor = 0
     private var attempted = false
     private var shownAt = 0.0
@@ -108,31 +120,60 @@ struct KeysEngine {
     private var totalPaused = 0.0
     private var promptPaused = 0.0
     static let beacons = [GridPoint(x:4,y:0),GridPoint(x:0,y:0),GridPoint(x:0,y:4),GridPoint(x:4,y:4),GridPoint(x:2,y:1),GridPoint(x:1,y:3)]
-    var missionTotal: Int { settings.activity == .navigator ? Self.beacons.count : phrases.isEmpty ? settings.rounds : phrases.count }
+    var missionTotal: Int { settings.activity == .navigator ? route.count : phrases.isEmpty ? settings.rounds : phrases.count }
     var progress: Double { Double(stats.completedMissions)/Double(max(1,missionTotal)) }
     mutating func start(_ setup: PracticeSettings, now: Double) {
         self = KeysEngine(); settings = setup; settings.rounds = max(1,min(48,setup.rounds)); running = true; beganAt = now
-        // Balanced deterministic cycle, no random difficulty changes. Not a validated measurement protocol.
+        // Seed zero preserves the repeatable original test fixtures. Varied practice uses a fresh seed; never compare it as a standardized assessment.
         let keys = setup.practiceKeys.isEmpty ? setup.group.keys : setup.practiceKeys
         if setup.activity == .music { phrases = AcademyContent.melodies }
         if setup.activity == .words { phrases = AcademyContent.words(setup.reading) }
         if setup.activity == .typing { phrases = AcademyContent.typing(setup.lesson, reading:setup.reading) }
-        deck = (0..<(settings.rounds*4)).map { keys[$0 % keys.count] }
+        var rng = AcademyRandom(seed:setup.variation)
+        if setup.variation != 0 {
+            if setup.activity == .music {
+                let songs = AcademyContent.songbook.shuffled(using:&rng).prefix(setup.challenge == .gentle ? 2 : 3)
+                phrases = songs.map(\.notes); songTitles = songs.map(\.name)
+            } else if setup.activity == .words {
+                let pool = AcademyContent.puzzles(setup.reading,theme:setup.theme).shuffled(using:&rng)
+                puzzles = Array(pool.prefix(setup.challenge == .gentle ? 4 : 6))
+                phrases = puzzles.map(\.answer)
+            } else if setup.activity == .typing {
+                phrases = Array(AcademyContent.variedTyping(setup.lesson,reading:setup.reading,theme:setup.theme).shuffled(using:&rng).prefix(3))
+            } else if setup.activity == .navigator {
+                let cells = (0..<25).map { GridPoint(x:$0%5,y:$0/5) }.filter{$0 != ship}.shuffled(using:&rng)
+                route = Array(cells.prefix(6))
+                if setup.challenge != .gentle {
+                    for cell in cells.dropFirst(6).prefix(setup.challenge == .advanced ? 6 : 3) {
+                        var candidate = obstacles; candidate.insert(cell)
+                        let path = [ship] + route
+                        if zip(path,path.dropFirst()).allSatisfy({Self.distance($0.0,$0.1,blocked:candidate) != nil}) {
+                            obstacles = candidate
+                        }
+                    }
+                }
+            }
+            while deck.count < settings.rounds*4 { deck += keys.shuffled(using:&rng) }
+        } else {
+            deck = (0..<(settings.rounds*4)).map { keys[$0 % keys.count] }
+        }
         if settings.activity == .navigator { startBeacon() }
         else { nextMission(now:now) }
     }
     private mutating func startBeacon() {
-        beacon = Self.beacons[stats.completedMissions % Self.beacons.count]
-        stats.shortestMoves += abs(beacon.x-ship.x)+abs(beacon.y-ship.y)
+        beacon = route[stats.completedMissions % route.count]
+        stats.shortestMoves += Self.distance(ship,beacon,blocked:obstacles) ?? 0
         feedback = "Reach the highlighted beacon."
     }
     private mutating func nextMission(now: Double) {
         if !phrases.isEmpty {
             phrase = phrases[stats.completedMissions]
+            wordPuzzle = puzzles.isEmpty ? nil : puzzles[stats.completedMissions]
+            songTitle = songTitles.isEmpty ? "" : songTitles[stats.completedMissions]
             sequence = phrase.map { $0 == " " ? "SPACE" : String($0) }
             sequenceIndex = 0; prompt = sequence[0]
         } else if settings.activity == .sequence {
-            let length = min(4,2+stats.completedMissions/4)
+            let length = settings.variation == 0 ? min(4,2+stats.completedMissions/4) : min(settings.challenge == .advanced ? 6 : settings.challenge == .gentle ? 3 : 4,2+stats.completedMissions/3)
             sequence = (0..<length).map { deck[(cursor+$0)%deck.count] }; cursor += length; sequenceIndex = 0
             prompt = sequence[0]
         } else { prompt = deck[cursor%deck.count]; cursor += 1 }
@@ -140,6 +181,11 @@ struct KeysEngine {
     }
     private mutating func present(now: Double) {
         attempted = false; shownAt = now; promptPaused = 0
+        let pool = Array(Set(settings.group.keys)).sorted().filter{$0 != prompt}
+        if settings.variation != 0 && settings.activity == .discovery {
+            var rng = AcademyRandom(seed:settings.variation &+ UInt64(stats.presented))
+            targets = ([prompt] + pool.shuffled(using:&rng).prefix(settings.challenge == .gentle ? 1 : 3)).shuffled(using:&rng)
+        }
         var record = stats.keys[prompt] ?? KeyResult(key:prompt); record.presented += 1; stats.keys[prompt] = record
         feedback = "Find the requested key."
     }
@@ -149,12 +195,12 @@ struct KeysEngine {
         guard !prompt.isEmpty else { return }
         var record = stats.keys[prompt] ?? KeyResult(key:prompt)
         if key != prompt {
-            attempted = true; record.errors += 1; stats.wrongKeys += 1
+            attempted = true; record.errors += 1; stats.wrongKeys += 1; stats.streak = 0
             feedback = "Try again. Find \(prompt)."; stats.keys[prompt] = record; return
         }
-        if !attempted { record.correctFirst += 1 }
+        if !attempted { record.correctFirst += 1; stats.streak += 1; stats.bestStreak = max(stats.bestStreak,stats.streak) }
         record.completed += 1; record.responseSeconds += max(0,now-shownAt-promptPaused); stats.keys[prompt] = record
-        stats.score += attempted ? 5 : 10
+        stats.score += attempted ? 5 : 10 + min(20,stats.streak/3*2)
         if (settings.activity == .sequence || !phrases.isEmpty) && sequenceIndex+1 < sequence.count {
             sequenceIndex += 1; prompt = sequence[sequenceIndex]; present(now:now); feedback = "Good. Next key."; return
         }
@@ -166,12 +212,26 @@ struct KeysEngine {
         var next = ship
         switch key { case "LEFT": next.x -= 1; case "RIGHT": next.x += 1; case "UP": next.y -= 1; case "DOWN": next.y += 1; default: return }
         guard (0...4).contains(next.x), (0...4).contains(next.y) else { stats.blocked += 1; feedback = "Boundary reached. Try another direction."; return }
+        guard !obstacles.contains(next) else { stats.blocked += 1; feedback = "Path blocked. Steer around the obstacle."; return }
         ship = next; stats.moves += 1
         if ship == beacon {
             stats.completedMissions += 1; stats.score += 50
             if stats.completedMissions >= missionTotal { end(now:now,complete:true) }
             else { startBeacon(); feedback = "Beacon reached. Find the next one." }
         } else { feedback = "Keep moving toward the beacon." }
+    }
+    static func distance(_ from:GridPoint,_ to:GridPoint,blocked:Set<GridPoint>) -> Int? {
+        var seen:Set<GridPoint> = [from]
+        var queue = [(from,0)]
+        var head = 0
+        while head < queue.count {
+            let (p,d) = queue[head]; head += 1
+            if p == to { return d }
+            for q in [GridPoint(x:p.x-1,y:p.y),GridPoint(x:p.x+1,y:p.y),GridPoint(x:p.x,y:p.y-1),GridPoint(x:p.x,y:p.y+1)] {
+                if (0...4).contains(q.x) && (0...4).contains(q.y) && !blocked.contains(q) && seen.insert(q).inserted { queue.append((q,d+1)) }
+            }
+        }
+        return nil
     }
     mutating func togglePause(now: Double) {
         guard running else { return }
@@ -213,6 +273,7 @@ struct AcademyPlayer: Codable, Identifiable, Equatable {
     var id = UUID()
     var name: String
     var age: AgeBand = .unspecified
+    var theme: AcademyTheme? = nil
     var reading: ReadingBand = .words
     var challenge: ChallengeBand = .standard
     var hints = true
@@ -224,6 +285,8 @@ struct AcademyPlayer: Codable, Identifiable, Equatable {
     var records: [AcademyRecord] = []
     var keys: [String:KeyResult] = [:]
 
+    var effectiveTheme: AcademyTheme { theme ?? (age == .child ? .junior : age == .teen ? .arcade : age == .senior ? .classic : .fleet) }
+    var expeditionCount: Int { records.filter(\.completed).count }
     var bestWPM: Double? { records.compactMap(\.wpm).max() }
     mutating func record(_ game: KeysEngine, level: Int, adventure: Bool) {
         let complete = game.stats.completedMissions == game.missionTotal
@@ -293,5 +356,73 @@ enum AcademyContent {
                          "Our next mission is to explore a distant planet. Check the map and prepare the crew.",
                          "Accuracy comes first. With steady practice, typing becomes easier and more natural."]
         }
+    }
+}
+
+
+enum AcademyTheme: String, CaseIterable, Codable, Identifiable {
+    case junior = "Junior Explorer", arcade = "Neon Arcade", fleet = "Fleet Command", classic = "Classic Explorer"
+    var id:String { rawValue }
+    var title:String {
+        switch self { case .junior:return "ROBOT RESCUE"; case .arcade:return "NEON FRONTIER"; case .fleet:return "VECTOR FLEET"; case .classic:return "EXPLORER'S LOG" }
+    }
+    var objective:String {
+        switch self { case .junior:return "Help your robot collect star power."; case .arcade:return "Charge the reactor and build your combo."; case .fleet:return "Restore the ship's systems."; case .classic:return "Restore power to the research station." }
+    }
+    var symbol:String {
+        switch self {case .junior:return "star.fill"; case .arcade:return "bolt.fill"; case .fleet:return "antenna.radiowaves.left.and.right"; case .classic:return "sun.max"}
+    }
+}
+struct AcademyRandom: RandomNumberGenerator {
+    var seed:UInt64
+    mutating func next()->UInt64 {
+        seed = seed &+ 0x9E3779B97F4A7C15
+        var z = seed
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        return z ^ (z >> 31)
+    }
+}
+struct WordPuzzle {
+    let clue:String
+    let display:String
+    let answer:String
+}
+extension AcademyContent {
+    static let songbook:[(name:String,notes:String)] = [
+        ("Mary Had a Little Lamb","DSASDDDSSSDGGDSASDDDDSSDSA"),
+        ("Twinkle, Twinkle, Little Star","AAGGHHGFFDDSSA" + "GGFFDDSGGFFDDSAAGGHHGFFDDSSA".replacingOccurrences(of:" ",with:"")),
+        ("Ode to Joy","DDFGGFDSAASD DSS".replacingOccurrences(of:" ",with:"") + "DDFGGFDSAASDSAA"),
+        ("Fleet Signal (original)","AFGHGFAASDGFSA"),
+        ("Star Waltz (original)","ADGADGSHFSHFA"),
+        ("Beacon Echo (original)","AASSDDGGDDSSAA")
+    ]
+    static func puzzles(_ reading:ReadingBand,theme:AcademyTheme)->[WordPuzzle] {
+        let easy:[(String,String)] = [("A pet that purrs","CAT"),("Bright in the daytime sky","SUN"),("Shows you where to go","MAP"),("A pet that barks","DOG"),("Above your head outdoors","SKY"),("A fast aircraft","JET"),("You wear it on your head","HAT"),("Water that falls from clouds","RAIN"),("A place to sleep","BED"),("A small green plant","LEAF"),("A bright point in the night sky","STAR"),("A place to keep things","BOX")]
+        let regular:[(String,String)] = [("The path around a planet","ORBIT"),("Icy object with a tail","COMET"),("A transmitted message","SIGNAL"),("Earth is one","PLANET"),("Vehicle launched into space","ROCKET"),("A guiding light","BEACON"),("A place to land","HANGAR"),("A tool to view distant objects","TELESCOPE"),("The force that pulls things down","GRAVITY"),("An energy source for a vehicle","FUEL"),("A natural object orbiting Earth","MOON"),("A protective covering","SHIELD")]
+        let advanced:[(String,String)] = [("Path of a moving object","TRAJECTORY"),("Measurements sent from a distance","TELEMETRY"),("Determining position and direction","NAVIGATION"),("A named pattern of stars","CONSTELLATION"),("Gases surrounding a planet","ATMOSPHERE"),("Force that moves a spacecraft","PROPULSION"),("A precise adjustment of an instrument","CALIBRATION"),("The transfer of heat through empty space","RADIATION"),("Equipment that repeats radio signals","REPEATER"),("A device that changes energy into a signal","TRANSDUCER")]
+        let list = reading == .letters ? easy : reading == .words ? regular : advanced
+        return list.enumerated().map { i,item in
+            let chars = Array(item.1)
+            if i%3 == 0 {
+                let pos = min(chars.count-1,1+i%max(1,chars.count-1))
+                var mask = chars.map(String.init); mask[pos] = "_"
+                return WordPuzzle(clue:item.0 + " — missing letter",display:mask.joined(separator:" "),answer:String(chars[pos]))
+            }
+            if i%3 == 1 && reading != .letters {
+                return WordPuzzle(clue:item.0 + " — unscramble",display:String(chars.reversed()),answer:item.1)
+            }
+            return WordPuzzle(clue:item.0,display:reading == .letters ? item.1 : String(repeating:"_ ",count:chars.count),answer:item.1)
+        }
+    }
+    static func variedTyping(_ lesson:Int,reading:ReadingBand,theme:AcademyTheme)->[String] {
+        if lesson == 0 { return typing(0,reading:reading) + ["asdf ;lkj asdf ;lkj", "fall lads ask dad", "a sad lad asks dad", "jkl; fdsa jkl; fdsa"] }
+        if lesson == 1 { return words(reading).map{$0.lowercased()} + puzzles(reading,theme:theme).filter{$0.answer.count>1}.map{$0.answer.lowercased()} }
+        if reading == .letters {
+            return ["The cat is on the mat.","Look at the bright star.","We can fly to the moon.","I see a red ship.","A little robot says hello.","Can you find the sun?"]
+        }
+        if theme == .junior {return ["Our robot found a new planet.","Help the crew find the lost star.","The little ship needs fuel.","We made a map of the moon.","The team is ready to fly.","Send a message to our robot friend."]}
+        if theme == .classic {return ["The weather is clear, and the garden is ready for planting.","Please send the report before the next meeting.","The research team recorded the results of the expedition.","A map and a compass are useful tools for exploring.","We will meet at the station at 10:30.","The next train arrives shortly. Check the schedule."]}
+        return typing(lesson,reading:reading) + ["The crew has repaired the antenna and restored communications.","Check the fuel level before departure.","At 08:30, the station will transmit a new set of coordinates.","Our sensors detected a signal beyond the asteroid belt.","The landing team is ready. Confirm the navigation plan.","The stars were bright as the ship crossed the quiet frontier."]
     }
 }
