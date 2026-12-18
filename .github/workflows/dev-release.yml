@@ -1,6 +1,16 @@
 name: Fun City development release - VectorKeys
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'Sources/**'
+      - 'Tests/**'
+      - 'scripts/generate-app-icon.swift'
+      - 'scripts/test-engine.sh'
+      - 'VectorKeys.xcodeproj/**'
+      - 'VectorKeys-Info.plist'
+      - '.github/workflows/dev-release.yml'
   workflow_dispatch:
 
 permissions:
@@ -16,6 +26,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test portable game engine
+        run: bash scripts/test-engine.sh
+
       - name: Build versioned development app
         run: |
           set -euo pipefail
@@ -24,6 +37,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO build
           APP="$RUNNER_TEMP/derived/Build/Products/Release/VectorKeys.app"
           test -d "$APP"
+          test -s "$APP/Contents/Resources/AppIcon.icns"
           PLIST="$APP/Contents/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" = "io.vectorkeys.game"
           VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST" 2>/dev/null || true)
