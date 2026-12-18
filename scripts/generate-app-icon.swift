@@ -7,7 +7,7 @@ try fm.createDirectory(at:folder,withIntermediateDirectories:true)
 defer { try? fm.removeItem(at:folder) }
 func draw(_ pixels: Int) throws -> Data {
     let s = CGFloat(pixels)
-    guard let bitmap = NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:pixels,pixelsHigh:pixels,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0), let gc = NSGraphicsContext(bitmapImageRep:bitmap) else { throw CocoaError(.fileWriteUnknown) }
+    guard let bitmap = NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:pixels,pixelsHigh:pixels,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0), let gc = NSGraphicsContext(bitmapImageRep:bitmap) else { throw CocoaError(.fileWriteUnknown) }
     NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = gc
     let bg = NSBezierPath(roundedRect:NSRect(x:s*0.05,y:s*0.05,width:s*0.9,height:s*0.9),xRadius:s*0.19,yRadius:s*0.19)
     NSColor(calibratedRed:0.04,green:0.10,blue:0.15,alpha:1).setFill(); bg.fill()
@@ -19,7 +19,7 @@ func draw(_ pixels: Int) throws -> Data {
     } }
     let space = NSBezierPath(roundedRect:NSRect(x:s*0.34,y:s*0.16,width:s*0.32,height:s*0.08),xRadius:s*0.02,yRadius:s*0.02); accent.setFill(); space.fill()
     NSGraphicsContext.restoreGraphicsState()
-    guard let data = bitmap.representation(using:.png,properties:[:]) else { throw CocoaError(.fileWriteUnknown) }; return data
+    guard let data = bitmap.representation(using:NSBitmapImageRep.FileType.png,properties:[:]) else { throw CocoaError(.fileWriteUnknown) }; return data
 }
 for size in [16,32,128,256,512] { for scale in [1,2] {
     let name = "icon_\(size)x\(size)" + (scale == 2 ? "@2x" : "") + ".png"
