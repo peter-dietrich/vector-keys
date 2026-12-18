@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import AVFoundation
 
 @main struct VectorKeysApp: App {
     var body: some Scene {
@@ -9,9 +10,11 @@ import AppKit
 }
 private struct KeyCapture: NSViewRepresentable {
     var enabled: Bool
+    var exactText: Bool
     var receive: (String) -> Void
     final class Coordinator {
         var enabled = false
+        var exactText = false
         var receive: (String)->Void = {_ in}
         weak var view: NSView?
         var monitor: Any?
@@ -31,9 +34,9 @@ private struct KeyCapture: NSViewRepresentable {
             case 123: key = "LEFT"; case 124: key = "RIGHT"; case 125: key = "DOWN"; case 126: key = "UP"
             case 53: key = "ESCAPE"
             default:
-                let value = (event.charactersIgnoringModifiers ?? "").uppercased()
+                let value = c.exactText ? (event.characters ?? "") : (event.charactersIgnoringModifiers ?? "").uppercased()
                 if value == " " { key = "SPACE" }
-                else if value.count == 1, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(value) { key = value }
+                else if value.count == 1, (c.exactText ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789;:,.!?\u{27}\u{22}-" : "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789").contains(value) { key = value }
                 else { return event }
             }
             if !event.isARepeat { c.receive(key) }
@@ -43,6 +46,7 @@ private struct KeyCapture: NSViewRepresentable {
     }
     func updateNSView(_ view: NSView,context: Context) {
         context.coordinator.enabled = enabled
+        context.coordinator.exactText = exactText
         context.coordinator.receive = receive
     }
     static func dismantleNSView(_ view: NSView,coordinator: Coordinator) { coordinator.stop() }
@@ -51,25 +55,68 @@ private struct KeysWindow: View {
     @State private var setup = PracticeSettings()
     @State private var game = KeysEngine()
     @State private var showHelp = false
+    @State private var players = PlayerVault.load()
+    @State private var selectedID: UUID? = nil
+    @State private var editing = false
+    @State private var draft = AcademyPlayer(name:"")
+    @State private var adventure = true
+    @State private var level = 1
+    @State private var guestUnlocked = 1
+    @State private var recorded = false
+    @State private var profileError = ""
+    private var player: AcademyPlayer? { players.first{$0.id == selectedID} }
+    private var currentLevel: AcademyLevel { AcademyLevel.all[max(0,min(level-1,AcademyLevel.all.count-1))] }
+    private func start() {
+        var next = setup
+        if adventure {
+            next.activity = currentLevel.activity; next.group = currentLevel.group; next.lesson = currentLevel.lesson
+        }
+        if let p = player {
+            next.reading = p.reading
+            next.showHints = p.hints; next.largeText = p.largeText
+            if next.activity == .discovery || next.activity == .sequence { next.practiceKeys = p.prioritized(next.group) }
+            if adventure { next.rounds = p.challenge == .gentle ? 6 : p.challenge == .advanced ? 18 : 12 }
+        }
+        recorded = false; game.start(next,now:now)
+    }
+    private func saveResult() {
+        guard game.finished, !recorded else { return }
+        recorded = true
+        if let i = players.firstIndex(where:{$0.id == selectedID}) {
+            players[i].record(game,level:level,adventure:adventure)
+            persist()
+        } else if adventure && game.stats.completedMissions == game.missionTotal && level == guestUnlocked {
+            guestUnlocked = min(AcademyLevel.all.count,guestUnlocked+1)
+        }
+    }
+    private func persist() {
+        do { try PlayerVault.save(players); profileError = "" }
+        catch { profileError = "Could not save profiles: " + error.localizedDescription }
+    }
     private let aqua = Color(red:0.38,green:0.86,blue:0.89)
     private let mint = Color(red:0.48,green:0.91,blue:0.72)
     private let panel = Color(red:0.07,green:0.15,blue:0.20)
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     private func receive(_ key: String) {
         if key == "ESCAPE" { game.togglePause(now:now) }
-        else { game.handle(key,now:now) }
+        else {
+            let note = game.running && !game.paused && game.settings.activity == .music && game.prompt.uppercased() == key
+            game.handle(key,now:now)
+            if note && (player?.sound ?? true) { AcademyTone.shared.play(key) }
+            saveResult()
+        }
     }
     var body: some View {
         VStack(spacing:14) {
             HStack {
                 VStack(alignment:.leading,spacing:3) {
                     Text("VECTOR KEYS").font(.system(.largeTitle,design:.monospaced).bold()).foregroundStyle(aqua)
-                    Text("Explore. Practice. Progress.").font(.caption).foregroundStyle(.secondary)
+                    Text("From your first keystroke to keyboard mastery.").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if game.running {
                     Button(game.paused ? "Resume" : "Pause") { game.togglePause(now:now) }
-                    Button("End session") { game.end(now:now) }
+                    Button("End session") { game.end(now:now); saveResult() }
                 }
                 Button("Help") { if game.running && !game.paused { game.togglePause(now:now) }; showHelp = true }
             }
@@ -80,16 +127,19 @@ private struct KeysWindow: View {
             HStack {
                 Text("FUNCITY • KEYBOARD PRACTICE").font(.caption.monospaced()).foregroundStyle(.secondary)
                 Spacer()
-                Text("2026.12.17a").font(.caption.monospaced()).foregroundStyle(.secondary)
+                Text("2026.12.18b").font(.caption.monospaced()).foregroundStyle(.secondary)
             }
         }.padding(22).frame(maxWidth:.infinity,maxHeight:.infinity)
          .background(Color(red:0.035,green:0.075,blue:0.11))
-         .background(KeyCapture(enabled:game.running && !showHelp,receive:receive))
+         .background(KeyCapture(enabled:game.running && !showHelp,exactText:game.settings.activity == .typing,receive:receive))
          .sheet(isPresented:$showHelp) { help }
+         .sheet(isPresented:$editing) { profileEditor }
     }
     private var menu: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:18) {
+                profilePanel
+                Picker("Learning path",selection:$adventure) { Text("Adventure").tag(true); Text("Free practice").tag(false) }.pickerStyle(.segmented)
                 Text("Choose your experience").font(.title2.bold())
                 HStack(spacing:8) {
                     ForEach(Experience.allCases) { mode in
@@ -104,8 +154,10 @@ private struct KeysWindow: View {
                     }
                 }
                 Text(setup.experience.explanation).foregroundStyle(.secondary)
+                if adventure { levelMap }
+                if !adventure {
                 Text("Choose your mission").font(.title2.bold())
-                HStack(spacing:10) {
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:220))],spacing:10) {
                     ForEach(Activity.allCases) { activity in
                         Button { setup.activity = activity } label: {
                             VStack(alignment:.leading,spacing:8) {
@@ -118,17 +170,23 @@ private struct KeysWindow: View {
                         }.buttonStyle(.plain)
                     }
                 }
+                }
                 VStack(alignment:.leading,spacing:12) {
-                    if setup.activity != .navigator {
+                    if !adventure && (setup.activity == .discovery || setup.activity == .sequence) {
                         Picker("Keyboard group",selection:$setup.group) { ForEach(KeyGroup.allCases) { Text($0.rawValue).tag($0) } }
                         Stepper("Missions: \(setup.rounds)",value:$setup.rounds,in:3...48,step:3)
                     }
-                    Toggle("Show keyboard guidance",isOn:$setup.showHints)
-                    Toggle("Large prompts",isOn:$setup.largeText)
+                    if !adventure && setup.activity == .typing {
+                        Picker("Typing lesson",selection:$setup.lesson) { Text("Home row").tag(0); Text("Words").tag(1); Text("Sentences").tag(2); Text("Reports").tag(3) }
+                    }
+                    if player == nil {
+                        Toggle("Show keyboard guidance",isOn:$setup.showHints)
+                        Toggle("Large prompts",isOn:$setup.largeText)
+                    }
                     if setup.activity == .navigator { Text("Navigation uses six fixed beacons.").font(.caption).foregroundStyle(.secondary) }
-                    Text("Use your physical keyboard. Untimed practice; no patient data is saved. Keyboard illustration assumes US QWERTY, while letter recognition follows the active macOS layout.").font(.caption).foregroundStyle(.secondary)
+                    Text("Use your physical keyboard. Untimed practice; named profiles save aggregate results locally. Guest practice saves nothing. Keyboard illustration assumes US QWERTY, while letter recognition follows the active macOS layout.").font(.caption).foregroundStyle(.secondary)
                 }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:10))
-                Button("Start mission") { game.start(setup,now:now) }.buttonStyle(.borderedProminent).tint(aqua).controlSize(.large)
+                Button(adventure ? "Launch level \(level)" : "Start practice") { start() }.disabled(adventure && setup.experience != .therapy && level > (player?.unlocked ?? guestUnlocked)).buttonStyle(.borderedProminent).tint(aqua).controlSize(.large)
             }
         }
     }
@@ -143,10 +201,101 @@ private struct KeysWindow: View {
             if game.paused {
                 VStack(spacing:15) { Text("PAUSED").font(.largeTitle.bold()); Text("Resume when ready."); Button("Resume") { game.togglePause(now:now) }.buttonStyle(.borderedProminent) }.frame(maxWidth:.infinity,maxHeight:.infinity).background(panel,in:RoundedRectangle(cornerRadius:12))
             } else if game.settings.activity == .navigator { navigator }
+            else if game.settings.activity == .typing || game.settings.activity == .words || game.settings.activity == .music { academyActivity }
             else { discovery }
             Text(game.feedback).font(game.settings.largeText ? .title2 : .headline).foregroundStyle(mint).accessibilityLabel(game.feedback)
             Text("Press Escape to pause • No time limit").font(.caption).foregroundStyle(.secondary)
         }
+    }
+    private var profilePanel: some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Picker("Player",selection:$selectedID) {
+                    Text("Guest — no saved progress").tag(nil as UUID?)
+                    ForEach(players) { p in Text(p.name).tag(Optional(p.id)) }
+                }.onChange(of:selectedID) { _ in level = player?.unlocked ?? guestUnlocked }
+                Button("New player") { draft = AcademyPlayer(name:""); editing = true }
+                if let p = player { Button("Edit player") { draft = p; editing = true } }
+            }
+            if let p = player {
+                HStack {
+                    metric("Level unlocked","\(p.unlocked)/\(AcademyLevel.all.count)")
+                    metric("Best practice WPM",p.bestWPM.map{String(format:"%.1f",$0)} ?? "—")
+                    metric("Personal target","\(p.goalWPM) WPM")
+                }
+                Text("\(p.records.count) recorded sessions • \(p.age.rawValue) • \(p.reading.rawValue)").font(.caption).foregroundStyle(.secondary)
+            }
+            if !profileError.isEmpty { Text(profileError).foregroundStyle(.orange) }
+        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:10))
+    }
+    private var profileEditor: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text("Player preferences").font(.title2.bold())
+            Text("Choose a nickname. Age and learning preferences are optional; no IQ or medical information is required.").font(.caption)
+            TextField("Nickname",text:$draft.name)
+            Picker("Age group",selection:$draft.age) { ForEach(AgeBand.allCases){Text($0.rawValue).tag($0)} }
+                .onChange(of:draft.age) { age in
+                    if age == .child { draft.reading = .letters; draft.challenge = .gentle }
+                    if age == .senior { draft.largeText = true }
+                }
+            Picker("Reading comfort",selection:$draft.reading) { ForEach(ReadingBand.allCases){Text($0.rawValue).tag($0)} }
+            Picker("Challenge",selection:$draft.challenge) { ForEach(ChallengeBand.allCases){Text($0.rawValue).tag($0)} }
+            Stepper("Personal typing goal: \(draft.goalWPM) WPM",value:$draft.goalWPM,in:5...150,step:5)
+            Toggle("Keyboard hints",isOn:$draft.hints)
+            Toggle("Large prompts",isOn:$draft.largeText)
+            Toggle("Musical feedback",isOn:$draft.sound)
+            Toggle("Extra practice for challenging keys",isOn:$draft.adaptive)
+            Text("Settings guide practice, not clinical or cognitive assessment. Profiles are stored on this Mac without cloud sync.").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Cancel"){editing = false}
+                Spacer()
+                Button("Save profile"){
+                    draft.name = draft.name.trimmingCharacters(in:.whitespacesAndNewlines)
+                    if let i = players.firstIndex(where:{$0.id == draft.id}) { players[i] = draft }
+                    else { players.append(draft) }
+                    selectedID = draft.id; level = draft.unlocked; persist(); editing = false
+                }.buttonStyle(.borderedProminent).disabled(draft.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            }
+        }.padding(24).frame(width:520)
+    }
+    private var levelMap: some View {
+        VStack(alignment:.leading,spacing:10) {
+            Text("VECTOR FLEET ACADEMY").font(.title2.bold()).foregroundStyle(aqua)
+            Text("Complete a level to unlock the next. Speed is never a requirement. Therapy can select any level.").font(.caption).foregroundStyle(.secondary)
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:240))],spacing:8) {
+                ForEach(AcademyLevel.all) { l in
+                    let locked = setup.experience != .therapy && l.id > (player?.unlocked ?? guestUnlocked)
+                    Button { level = l.id } label: {
+                        VStack(alignment:.leading,spacing:5) {
+                            HStack { Text("\(l.id) • \(l.name)").font(.headline); Spacer(); Image(systemName:locked ? "lock" : "star") }
+                            Text(l.detail).font(.caption).foregroundStyle(.secondary)
+                        }.padding(10).frame(maxWidth:.infinity,alignment:.leading)
+                         .background(level == l.id ? aqua.opacity(0.22) : panel,in:RoundedRectangle(cornerRadius:8))
+                    }.buttonStyle(.plain).disabled(locked)
+                }
+            }
+        }
+    }
+    private var academyActivity: some View {
+        VStack(spacing:15) {
+            Text(game.settings.activity == .music ? "PLAY THE MELODY" : game.settings.activity == .words ? "RECOVER THE TRANSMISSION" : "TRANSMIT EXACT TEXT").font(.caption.monospaced()).foregroundStyle(aqua)
+            let before = String(game.phrase.prefix(game.sequenceIndex))
+            let remaining = String(game.phrase.dropFirst(game.sequenceIndex))
+            (Text(before).foregroundColor(mint) + Text(remaining).foregroundColor(.white))
+                .font(.system(size:game.settings.largeText ? 34 : 26,weight:.semibold,design:.monospaced))
+                .multilineTextAlignment(.center).padding(16).frame(maxWidth:700)
+            Text(game.prompt).font(.system(size:48,weight:.heavy,design:.monospaced)).foregroundStyle(mint)
+            if game.settings.activity == .music {
+                HStack(spacing:5) {
+                    ForEach(Array("ASDFGHJK").map(String.init),id:\.self) { k in
+                        VStack { Spacer(); Text(k).font(.title2.bold()); Text(AcademyTone.noteName(k)).font(.caption) }
+                            .padding(10).frame(width:52,height:130)
+                            .background(k == game.prompt ? mint : Color.white,in:RoundedRectangle(cornerRadius:5)).foregroundStyle(.black)
+                    }
+                }.accessibilityLabel("Piano keys A S D F G H J K")
+            } else if game.settings.showHints { keyboard }
+            Text(game.settings.activity == .typing ? "Match capitalization, spaces and punctuation. Correct a mistake by typing the requested character." : "Press the highlighted key. Take as much time as needed.").font(.caption).foregroundStyle(.secondary)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity).padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     private var discovery: some View {
         VStack(spacing:18) {
@@ -170,7 +319,7 @@ private struct KeysWindow: View {
     private var keyboard: some View {
         VStack(spacing:5) {
             Text("US QWERTY").font(.caption2).foregroundStyle(.secondary)
-            ForEach(["1234567890","QWERTYUIOP","ASDFGHJKL","ZXCVBNM"],id:\.self) { row in
+            ForEach(["1234567890","QWERTYUIOP","ASDFGHJKL;","ZXCVBNM,."],id:\.self) { row in
                 HStack(spacing:5) { ForEach(Array(row).map(String.init),id:\.self) { key in keyTile(key) } }
             }
             keyTile("SPACE",width:200)
@@ -178,9 +327,9 @@ private struct KeysWindow: View {
     }
     private func keyTile(_ key: String,width: CGFloat = 40) -> some View {
         Text(key).font(.system(size:15,weight:.semibold,design:.monospaced)).frame(width:width,height:30)
-            .background(game.prompt == key ? mint.opacity(0.28) : Color.white.opacity(0.07),in:RoundedRectangle(cornerRadius:4))
-            .overlay(RoundedRectangle(cornerRadius:4).stroke(game.prompt == key ? mint : Color.white.opacity(0.12),lineWidth:1))
-            .foregroundStyle(game.prompt == key ? mint : Color.white)
+            .background(game.prompt.uppercased() == key ? mint.opacity(0.28) : Color.white.opacity(0.07),in:RoundedRectangle(cornerRadius:4))
+            .overlay(RoundedRectangle(cornerRadius:4).stroke(game.prompt.uppercased() == key ? mint : Color.white.opacity(0.12),lineWidth:1))
+            .foregroundStyle(game.prompt.uppercased() == key ? mint : Color.white)
     }
     private var navigator: some View {
         VStack(spacing:12) {
@@ -242,8 +391,21 @@ private struct KeysWindow: View {
                     }
                     Text("Accuracy denominator includes all presented prompts, including unfinished prompts. Timing includes time to correct an error, excluding pauses. Physical finger use and effort are not measured.").font(.caption).foregroundStyle(.secondary)
                 }
-                Text("Session-only observations. This prototype does not save personal information or provide clinical assessment.").font(.caption).foregroundStyle(.secondary)
-                HStack { Button("Practice again") { game.start(setup,now:now) }.buttonStyle(.borderedProminent); Button("Change settings") { game = KeysEngine() } }
+                if game.settings.activity == .typing {
+                    HStack {
+                        metric("Correct characters / 5 per minute",game.stats.typingWPM.map{String(format:"%.1f",$0)} ?? "—")
+                        metric("Goal",player.map{"\($0.goalWPM) WPM"} ?? "Personal pace")
+                    }
+                    Text("Practice speed includes correction time, excludes pauses, and requires at least 10 seconds and 10 completed characters. Guided practice is not an independent typing test.").font(.caption).foregroundStyle(.secondary)
+                }
+                Text("Named profiles save aggregate observations locally. Guest sessions are not retained. No clinical assessment.").font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    if adventure && game.stats.completedMissions == game.missionTotal && level < AcademyLevel.all.count && (setup.experience == .therapy || level < (player?.unlocked ?? guestUnlocked)) {
+                        Button("Next level") { level += 1; start() }.buttonStyle(.borderedProminent)
+                    }
+                    Button("Practice again") { start() }
+                    Button("Return to academy") { game = KeysEngine() }
+                }
             }
         }
     }
@@ -251,8 +413,55 @@ private struct KeysWindow: View {
         VStack(alignment:.leading,spacing:14) {
             Text("How to play").font(.title.bold())
             Text("Choose an experience and activity. Press the requested key on your physical keyboard, or use arrow keys to move the ship. Errors are opportunities to retry; there is no countdown. Escape pauses. System shortcuts remain available.")
-            Text("Key labels are based on US QWERTY; letters follow your active macOS layout. Native assistive keyboard settings remain available. The first pass uses only foreground in-game key events and never stores raw text or patient records.").foregroundStyle(.secondary)
+            Text("Key labels are based on US QWERTY; letters follow your active macOS layout. Native assistive keyboard settings remain available. The game uses only foreground in-game key events. Named profiles save aggregate performance, not raw typed text. No IQ or medical records are required.").foregroundStyle(.secondary)
             Button("Close") { showHelp = false }.buttonStyle(.borderedProminent)
         }.padding(24).frame(width:480)
+    }
+}
+
+
+private enum PlayerVault {
+    static func location() throws -> URL {
+        let base = try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
+        let folder = base.appendingPathComponent("VectorKeys",isDirectory:true)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        return folder.appendingPathComponent("academy-profiles-v1.json")
+    }
+    static func load() -> [AcademyPlayer] {
+        guard let url = try? location(), let data = try? Data(contentsOf:url) else { return [] }
+        return (try? JSONDecoder().decode([AcademyPlayer].self,from:data)) ?? []
+    }
+    static func save(_ players:[AcademyPlayer]) throws {
+        let url = try location()
+        try JSONEncoder().encode(players).write(to:url,options:.atomic)
+        try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
+    }
+}
+private final class AcademyTone {
+    static let shared = AcademyTone()
+    private var sound: NSSound?
+    private static let keys = Array("ASDFGHJK").map(String.init)
+    static func noteName(_ key:String) -> String {
+        guard let i = keys.firstIndex(of:key) else { return "" }
+        return ["C","D","E","F","G","A","B","C"][i]
+    }
+    func play(_ key:String) {
+        guard let i = Self.keys.firstIndex(of:key) else { return }
+        let rate = 22050
+        let count = rate/4
+        let frequency = [261.63,293.66,329.63,349.23,392.00,440.00,493.88,523.25][i]
+        var data = Data()
+        func u16(_ n:UInt16) { var v = n.littleEndian; withUnsafeBytes(of:&v){data.append(contentsOf:$0)} }
+        func u32(_ n:UInt32) { var v = n.littleEndian; withUnsafeBytes(of:&v){data.append(contentsOf:$0)} }
+        data.append(contentsOf:"RIFF".utf8); u32(UInt32(36+count*2))
+        data.append(contentsOf:"WAVEfmt ".utf8); u32(16); u16(1); u16(1); u32(UInt32(rate)); u32(UInt32(rate*2)); u16(2); u16(16)
+        data.append(contentsOf:"data".utf8); u32(UInt32(count*2))
+        for n in 0..<count {
+            let t = Double(n)/Double(rate)
+            let envelope = min(1,t*80)*max(0,1-t*4)
+            let value = Int16(sin(2*Double.pi*frequency*t)*envelope*6500)
+            u16(UInt16(bitPattern:value))
+        }
+        sound?.stop(); sound = NSSound(data:data); sound?.play()
     }
 }
