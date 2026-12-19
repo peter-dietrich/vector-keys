@@ -53,6 +53,44 @@ import Foundation
         engine.end(now:801)
         player.record(engine,level:2,adventure:true)
         precondition(player.unlocked == 2)
-        print("PASS: original activities, exact typing, WPM, profiles, progression, melodies, vocabulary")
+        // Replay variation remains deterministic for a given seed and all routes are solvable.
+        setup.activity = .navigator; setup.challenge = .advanced
+        for seed in 1...40 {
+            setup.variation = UInt64(seed)
+            engine.start(setup,now:1000)
+            var steps = 0
+            while engine.running {
+                let current = engine.ship
+                let distance = KeysEngine.distance(current,engine.beacon,blocked:engine.obstacles)!
+                let options = [("LEFT",GridPoint(x:current.x-1,y:current.y)),("RIGHT",GridPoint(x:current.x+1,y:current.y)),("UP",GridPoint(x:current.x,y:current.y-1)),("DOWN",GridPoint(x:current.x,y:current.y+1))]
+                let move = options.first { option in
+                    let point = option.1
+                    return (0...4).contains(point.x) && (0...4).contains(point.y) && !engine.obstacles.contains(point) && KeysEngine.distance(point,engine.beacon,blocked:engine.obstacles) == distance-1
+                }
+                precondition(move != nil)
+                steps += 1
+                precondition(steps < 200)
+                engine.handle(move!.0,now:1000+Double(steps))
+            }
+            precondition(engine.stats.completedMissions == 6 && engine.stats.moves == engine.stats.shortestMoves)
+        }
+        setup.activity = .discovery; setup.variation = 7
+        engine.start(setup,now:2000)
+        precondition(engine.targets.contains(engine.prompt))
+        engine.handle(engine.prompt,now:2001)
+        precondition(engine.stats.streak == 1)
+        engine.handle("INVALID",now:2002)
+        precondition(engine.stats.streak == 0)
+        setup.activity = .words; setup.reading = .advanced
+        engine.start(setup,now:3000)
+        precondition(engine.wordPuzzle != nil && engine.wordPuzzle?.answer == engine.phrase)
+        setup.activity = .music
+        engine.start(setup,now:4000)
+        precondition(!engine.songTitle.isEmpty && engine.phrase.allSatisfy{"ASDFGHJK".contains($0)})
+        player.age = .child
+        precondition(player.effectiveTheme == .junior)
+        player.theme = .classic
+        precondition(player.effectiveTheme == .classic)
+        print("PASS: original activities, profile persistence, varied navigation, puzzle and music selection, streaks and theme overrides")
     }
 }
