@@ -64,6 +64,9 @@ private struct KeysWindow: View {
     @State private var guestUnlocked = 1
     @State private var recorded = false
     @State private var profileError = ""
+    @State private var guestTheme: AcademyTheme = .fleet
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var theme: AcademyTheme { player?.effectiveTheme ?? guestTheme }
     private var player: AcademyPlayer? { players.first{$0.id == selectedID} }
     private var currentLevel: AcademyLevel { AcademyLevel.all[max(0,min(level-1,AcademyLevel.all.count-1))] }
     private func start() {
@@ -77,6 +80,8 @@ private struct KeysWindow: View {
             if next.activity == .discovery || next.activity == .sequence { next.practiceKeys = p.prioritized(next.group) }
             if adventure { next.rounds = p.challenge == .gentle ? 6 : p.challenge == .advanced ? 18 : 12 }
         }
+        next.theme = theme; next.challenge = player?.challenge ?? .standard
+        next.variation = UInt64.random(in:1...UInt64.max)
         recorded = false; game.start(next,now:now)
     }
     private func saveResult() {
@@ -93,9 +98,9 @@ private struct KeysWindow: View {
         do { try PlayerVault.save(players); profileError = "" }
         catch { profileError = "Could not save profiles: " + error.localizedDescription }
     }
-    private let aqua = Color(red:0.38,green:0.86,blue:0.89)
-    private let mint = Color(red:0.48,green:0.91,blue:0.72)
-    private let panel = Color(red:0.07,green:0.15,blue:0.20)
+    private var aqua: Color { theme == .junior ? Color(red:0.99,green:0.76,blue:0.35) : theme == .arcade ? Color(red:0.89,green:0.48,blue:0.99) : theme == .classic ? Color(red:0.68,green:0.83,blue:0.98) : Color(red:0.38,green:0.86,blue:0.89) }
+    private var mint: Color { theme == .junior ? Color(red:0.58,green:0.95,blue:0.76) : theme == .arcade ? Color(red:0.43,green:0.95,blue:0.87) : Color(red:0.48,green:0.91,blue:0.72) }
+    private var panel: Color { theme == .junior ? Color(red:0.12,green:0.20,blue:0.35) : theme == .arcade ? Color(red:0.15,green:0.07,blue:0.23) : Color(red:0.07,green:0.15,blue:0.20) }
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     private func receive(_ key: String) {
         if key == "ESCAPE" { game.togglePause(now:now) }
@@ -127,10 +132,10 @@ private struct KeysWindow: View {
             HStack {
                 Text("FUNCITY • KEYBOARD PRACTICE").font(.caption.monospaced()).foregroundStyle(.secondary)
                 Spacer()
-                Text("2026.12.18b").font(.caption.monospaced()).foregroundStyle(.secondary)
+                Text("2026.12.18c").font(.caption.monospaced()).foregroundStyle(.secondary)
             }
         }.padding(22).frame(maxWidth:.infinity,maxHeight:.infinity)
-         .background(Color(red:0.035,green:0.075,blue:0.11))
+         .background(LinearGradient(colors:[panel,Color(red:0.025,green:0.035,blue:0.08)],startPoint:.topLeading,endPoint:.bottomTrailing))
          .background(KeyCapture(enabled:game.running && !showHelp,exactText:game.settings.activity == .typing,receive:receive))
          .sheet(isPresented:$showHelp) { help }
          .sheet(isPresented:$editing) { profileEditor }
@@ -138,6 +143,7 @@ private struct KeysWindow: View {
     private var menu: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:18) {
+                expeditionBanner
                 profilePanel
                 Picker("Learning path",selection:$adventure) { Text("Adventure").tag(true); Text("Free practice").tag(false) }.pickerStyle(.segmented)
                 Text("Choose your experience").font(.title2.bold())
@@ -180,6 +186,7 @@ private struct KeysWindow: View {
                         Picker("Typing lesson",selection:$setup.lesson) { Text("Home row").tag(0); Text("Words").tag(1); Text("Sentences").tag(2); Text("Reports").tag(3) }
                     }
                     if player == nil {
+                        Picker("Visual world",selection:$guestTheme) { ForEach(AcademyTheme.allCases) { Text($0.rawValue).tag($0) } }
                         Toggle("Show keyboard guidance",isOn:$setup.showHints)
                         Toggle("Large prompts",isOn:$setup.largeText)
                     }
@@ -198,6 +205,7 @@ private struct KeysWindow: View {
                 if game.settings.experience == .arcade { Text("SCORE \(game.stats.score)").font(.headline.monospaced()).foregroundStyle(mint) }
             }
             ProgressView(value:game.progress).tint(aqua)
+            if game.settings.activity != .navigator { missionStatus }
             if game.paused {
                 VStack(spacing:15) { Text("PAUSED").font(.largeTitle.bold()); Text("Resume when ready."); Button("Resume") { game.togglePause(now:now) }.buttonStyle(.borderedProminent) }.frame(maxWidth:.infinity,maxHeight:.infinity).background(panel,in:RoundedRectangle(cornerRadius:12))
             } else if game.settings.activity == .navigator { navigator }
@@ -206,6 +214,33 @@ private struct KeysWindow: View {
             Text(game.feedback).font(game.settings.largeText ? .title2 : .headline).foregroundStyle(mint).accessibilityLabel(game.feedback)
             Text("Press Escape to pause • No time limit").font(.caption).foregroundStyle(.secondary)
         }
+    }
+    private var expeditionBanner: some View {
+        ZStack(alignment:.leading) {
+            Starfield(seed:UInt64(level*13),tint:aqua,quiet:theme == .classic)
+            HStack(spacing:24) {
+                VStack(alignment:.leading,spacing:7) {
+                    Text(theme.title).font(.system(size:theme == .junior ? 32 : 27,weight:.heavy,design:theme == .junior ? .rounded : .monospaced)).foregroundStyle(aqua)
+                    Text(theme.objective).font(.headline)
+                    Text("EXPEDITION \((player?.expeditionCount ?? 0) + 1)  •  \(currentLevel.name.uppercased())").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("Every launch brings a different mission.").font(.caption)
+                }
+                Spacer()
+                Image(systemName:theme == .junior ? "face.smiling.inverse" : theme == .classic ? "globe.americas.fill" : "paperplane.fill")
+                    .font(.system(size:76)).foregroundStyle(aqua).padding(.trailing,24).accessibilityHidden(true)
+            }.padding(22)
+        }.frame(height:150).clipShape(RoundedRectangle(cornerRadius:15))
+    }
+    private var missionStatus: some View {
+        HStack(spacing:16) {
+            Label(theme == .junior ? "Stars \(game.stats.completed)" : "Energy \(game.stats.completed)",systemImage:theme.symbol).foregroundStyle(aqua)
+            Spacer()
+            if game.settings.experience != .therapy && theme != .classic {
+                Label("Streak \(game.stats.streak)",systemImage:"bolt.fill").foregroundStyle(mint)
+            }
+            Text(theme == .junior ? "Robot charge" : "Mission progress").font(.caption)
+            ProgressView(value:game.progress).frame(width:110).tint(mint)
+        }.font(.headline.monospacedDigit()).padding(10).background(panel,in:RoundedRectangle(cornerRadius:8))
     }
     private var profilePanel: some View {
         VStack(alignment:.leading,spacing:10) {
@@ -238,6 +273,10 @@ private struct KeysWindow: View {
                     if age == .child { draft.reading = .letters; draft.challenge = .gentle }
                     if age == .senior { draft.largeText = true }
                 }
+            Picker("Visual world",selection:$draft.theme) {
+                Text("Suggested for age group").tag(nil as AcademyTheme?)
+                ForEach(AcademyTheme.allCases) { Text($0.rawValue).tag(Optional($0)) }
+            }
             Picker("Reading comfort",selection:$draft.reading) { ForEach(ReadingBand.allCases){Text($0.rawValue).tag($0)} }
             Picker("Challenge",selection:$draft.challenge) { ForEach(ChallengeBand.allCases){Text($0.rawValue).tag($0)} }
             Stepper("Personal typing goal: \(draft.goalWPM) WPM",value:$draft.goalWPM,in:5...150,step:5)
@@ -278,13 +317,29 @@ private struct KeysWindow: View {
     }
     private var academyActivity: some View {
         VStack(spacing:15) {
-            Text(game.settings.activity == .music ? "PLAY THE MELODY" : game.settings.activity == .words ? "RECOVER THE TRANSMISSION" : "TRANSMIT EXACT TEXT").font(.caption.monospaced()).foregroundStyle(aqua)
+            Text(game.settings.activity == .music ? "MUSICAL TRANSMISSION" : game.settings.activity == .words ? "DECODE THE MESSAGE" : "TRANSMIT EXACT TEXT").font(.caption.monospaced()).foregroundStyle(aqua)
+            if game.settings.activity == .music && !game.songTitle.isEmpty {
+                Text(game.songTitle).font(.title2.bold())
+            }
+            if let puzzle = game.wordPuzzle {
+                Text(puzzle.clue).font(game.settings.largeText ? .title2 : .headline)
+                Text(puzzle.display).font(.system(size:34,weight:.heavy,design:.monospaced)).foregroundStyle(aqua)
+            }
             let before = String(game.phrase.prefix(game.sequenceIndex))
             let remaining = String(game.phrase.dropFirst(game.sequenceIndex))
-            (Text(before).foregroundColor(mint) + Text(remaining).foregroundColor(.white))
-                .font(.system(size:game.settings.largeText ? 34 : 26,weight:.semibold,design:.monospaced))
-                .multilineTextAlignment(.center).padding(16).frame(maxWidth:700)
-            Text(game.prompt).font(.system(size:48,weight:.heavy,design:.monospaced)).foregroundStyle(mint)
+            if game.wordPuzzle == nil {
+                (Text(before).foregroundColor(mint) + Text(remaining).foregroundColor(.white))
+                    .font(.system(size:game.settings.largeText ? 34 : 26,weight:.semibold,design:.monospaced))
+                    .multilineTextAlignment(.center).padding(16).frame(maxWidth:700)
+                Text(game.prompt).font(.system(size:48,weight:.heavy,design:.monospaced)).foregroundStyle(mint)
+            } else {
+                let progress = String(game.phrase.prefix(game.sequenceIndex))
+                Text(progress + String(repeating:"_",count:max(0,game.phrase.count-game.sequenceIndex)))
+                    .font(.system(size:36,weight:.bold,design:.monospaced)).foregroundStyle(mint)
+                if game.settings.showHints && game.stats.streak == 0 {
+                    Text("Hint: " + game.prompt).foregroundStyle(.secondary)
+                }
+            }
             if game.settings.activity == .music {
                 HStack(spacing:5) {
                     ForEach(Array("ASDFGHJK").map(String.init),id:\.self) { k in
@@ -293,13 +348,13 @@ private struct KeysWindow: View {
                             .background(k == game.prompt ? mint : Color.white,in:RoundedRectangle(cornerRadius:5)).foregroundStyle(.black)
                     }
                 }.accessibilityLabel("Piano keys A S D F G H J K")
-            } else if game.settings.showHints { keyboard }
+            } else if game.settings.showHints && (game.wordPuzzle == nil || game.stats.streak == 0) { keyboard }
             Text(game.settings.activity == .typing ? "Match capitalization, spaces and punctuation. Correct a mistake by typing the requested character." : "Press the highlighted key. Take as much time as needed.").font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth:.infinity,maxHeight:.infinity).padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     private var discovery: some View {
         VStack(spacing:18) {
-            Text(game.settings.activity == .sequence ? "ENTER ACCESS CODE" : "ACTIVATE THE STATION").font(.caption.monospaced()).foregroundStyle(aqua)
+            Text(game.settings.activity == .sequence ? "UNLOCK THE AIRLOCK" : theme.objective.uppercased()).font(.caption.monospaced()).foregroundStyle(aqua)
             if game.settings.activity == .sequence {
                 HStack(spacing:8) { ForEach(game.sequence.indices,id:\.self) { i in
                     Text(game.sequence[i]).font(.title.bold().monospaced()).padding(12)
@@ -307,10 +362,26 @@ private struct KeysWindow: View {
                         .foregroundStyle(i < game.sequenceIndex ? mint.opacity(0.45) : Color.white)
                 } }
             }
-            ZStack {
-                RoundedRectangle(cornerRadius:20).stroke(aqua.opacity(0.7),lineWidth:2).frame(width:230,height:120)
-                Text(game.prompt).font(.system(size:game.settings.largeText ? 58 : 46,weight:.heavy,design:.monospaced)).foregroundStyle(mint)
-            }.accessibilityLabel("Find and press \(game.prompt)")
+            if game.settings.activity == .discovery && !game.targets.isEmpty {
+                HStack(spacing:14) {
+                    ForEach(game.targets,id:\.self) { target in
+                        VStack(spacing:9) {
+                            Image(systemName:theme == .junior ? "star.circle.fill" : theme == .classic ? "circle.hexagongrid.fill" : "bolt.circle.fill")
+                                .font(.system(size:theme == .junior ? 47 : 38))
+                            Text(target).font(.system(size:game.settings.largeText ? 30 : 25,weight:.heavy,design:.monospaced))
+                        }.frame(minWidth:88,maxWidth:125,minHeight:115)
+                         .background(target == game.prompt ? aqua.opacity(0.30) : Color.white.opacity(0.06),in:RoundedRectangle(cornerRadius:15))
+                         .overlay(RoundedRectangle(cornerRadius:15).stroke(target == game.prompt ? aqua : Color.white.opacity(0.15),lineWidth:2))
+                         .foregroundStyle(target == game.prompt ? mint : Color.white.opacity(0.65))
+                    }
+                }.animation(reduceMotion || theme == .classic || game.settings.experience == .therapy ? nil : .easeInOut(duration:0.18),value:game.targets)
+                .accessibilityLabel("Find and press \(game.prompt)")
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius:20).stroke(aqua.opacity(0.7),lineWidth:2).frame(width:230,height:120)
+                    Text(game.prompt).font(.system(size:game.settings.largeText ? 58 : 46,weight:.heavy,design:.monospaced)).foregroundStyle(mint)
+                }.accessibilityLabel("Find and press \(game.prompt)")
+            }
             Text("Find and press \(game.prompt)").font(game.settings.largeText ? .title : .title2).bold()
             if game.settings.showHints { keyboard }
             else { Text("Keyboard hint hidden").font(.caption).foregroundStyle(.secondary) }
@@ -341,6 +412,11 @@ private struct KeysWindow: View {
                     let rect = CGRect(x:origin.x+CGFloat(x)*cell,y:origin.y+CGFloat(y)*cell,width:cell,height:cell)
                     context.stroke(Path(rect),with:.color(aqua.opacity(0.23)),lineWidth:1)
                     let center = CGPoint(x:rect.midX,y:rect.midY)
+                    if game.obstacles.contains(GridPoint(x:x,y:y)) {
+                        let asteroid = Path(ellipseIn:rect.insetBy(dx:cell*0.20,dy:cell*0.20))
+                        context.fill(asteroid,with:.color(Color.orange.opacity(0.22)))
+                        context.stroke(asteroid,with:.color(Color.orange.opacity(0.8)),lineWidth:2)
+                    }
                     if game.beacon == GridPoint(x:x,y:y) {
                         let radius = cell*0.23
                         context.fill(Path(ellipseIn:CGRect(x:center.x-radius,y:center.y-radius,width:radius*2,height:radius*2)),with:.color(mint.opacity(0.22)))
@@ -360,7 +436,7 @@ private struct KeysWindow: View {
             if game.settings.showHints {
                 VStack(spacing:4) { Text("↑"); Text("←   ↓   →") }.font(.title2.monospaced()).foregroundStyle(aqua).accessibilityHidden(true)
             }
-            Text("Use the arrow keys to move one square at a time.").foregroundStyle(.secondary)
+            Text(game.obstacles.isEmpty ? "Use the arrow keys to move one square at a time." : "Use the arrow keys to collect beacons. Steer around the orange asteroids.").foregroundStyle(.secondary)
         }.frame(maxWidth:.infinity,maxHeight:.infinity).padding(12).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     private func metric(_ label: String,_ value: String) -> some View {
@@ -369,6 +445,16 @@ private struct KeysWindow: View {
     private var results: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:14) {
+                if game.stats.completedMissions == game.missionTotal {
+                    HStack {
+                        Image(systemName:"medal.fill").font(.system(size:52)).foregroundStyle(aqua)
+                        VStack(alignment:.leading) {
+                            Text(theme == .junior ? "STAR COLLECTOR!" : "EXPEDITION COMPLETE").font(.title.bold()).foregroundStyle(mint)
+                            Text((game.stats.accuracy ?? 0) >= 0.95 ? "Precision medal" : "Explorer medal").font(.headline)
+                        }
+                        Spacer()
+                    }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+                }
                 Text(game.feedback).font(.largeTitle.bold()).foregroundStyle(mint)
                 Text(game.settings.activity.rawValue + " • " + game.settings.experience.rawValue).foregroundStyle(.secondary)
                 HStack {
@@ -391,6 +477,7 @@ private struct KeysWindow: View {
                     }
                     Text("Accuracy denominator includes all presented prompts, including unfinished prompts. Timing includes time to correct an error, excluding pauses. Physical finger use and effort are not measured.").font(.caption).foregroundStyle(.secondary)
                 }
+                if game.settings.activity != .navigator { metric("Best correct-key streak",String(game.stats.bestStreak)) }
                 if game.settings.activity == .typing {
                     HStack {
                         metric("Correct characters / 5 per minute",game.stats.typingWPM.map{String(format:"%.1f",$0)} ?? "—")
@@ -463,5 +550,28 @@ private final class AcademyTone {
             u16(UInt16(bitPattern:value))
         }
         sound?.stop(); sound = NSSound(data:data); sound?.play()
+    }
+}
+
+
+private struct Starfield: View {
+    let seed:UInt64
+    let tint:Color
+    let quiet:Bool
+    var body: some View {
+        Canvas { context,size in
+            context.fill(Path(CGRect(origin:.zero,size:size)),with:.color(Color(red:0.035,green:0.055,blue:0.12)))
+            var rng = AcademyRandom(seed:seed)
+            for _ in 0..<(quiet ? 16 : 90) {
+                let x = CGFloat(rng.next()%10000)/10000*size.width
+                let y = CGFloat(rng.next()%10000)/10000*size.height
+                let r = CGFloat(rng.next()%3+1)*0.5
+                context.fill(Path(ellipseIn:CGRect(x:x,y:y,width:r*2,height:r*2)),with:.color(.white.opacity(0.36)))
+            }
+            let radius = size.height*0.55
+            let planet = CGRect(x:size.width-radius*2.4,y:size.height*0.22,width:radius*2,height:radius*2)
+            context.fill(Path(ellipseIn:planet),with:.color(tint.opacity(0.12)))
+            context.stroke(Path(ellipseIn:planet),with:.color(tint.opacity(0.45)),lineWidth:1.5)
+        }.accessibilityHidden(true)
     }
 }
