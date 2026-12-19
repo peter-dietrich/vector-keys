@@ -426,3 +426,165 @@ extension AcademyContent {
         return typing(lesson,reading:reading) + ["The crew has repaired the antenna and restored communications.","Check the fuel level before departure.","At 08:30, the station will transmit a new set of coordinates.","Our sensors detected a signal beyond the asteroid belt.","The landing team is ready. Confirm the navigation plan.","The stars were bright as the ship crossed the quiet frontier."]
     }
 }
+
+
+// Arcade campaign is independent of the untimed teaching curriculum.
+// All simulation time is supplied by the caller, so pause/focus loss cannot
+// silently consume lives. Targets are always derived from playable key sets.
+enum ArcadeMechanic: String, CaseIterable {
+    case intercept = "Intercept", navigate = "Navigate", code = "Unlock", word = "Word storm", music = "Signal echo", typing = "Transmission"
+}
+struct ArcadeStage {
+    let name:String
+    let mechanic:ArcadeMechanic
+    let keys:String
+    let quota:Int
+    static let all:[ArcadeStage] = [
+        .init(name:"First contact",mechanic:.intercept,keys:"FJ",quota:6),
+        .init(name:"Cargo rescue",mechanic:.navigate,keys:"",quota:4),
+        .init(name:"Security gate",mechanic:.code,keys:"ASDFJKL",quota:4),
+        .init(name:"Meteor shower",mechanic:.intercept,keys:"ASDFGHJKL",quota:10),
+        .init(name:"Distress signal",mechanic:.music,keys:"ASDFGHJK",quota:3),
+        .init(name:"Word storm",mechanic:.word,keys:"",quota:5),
+        .init(name:"Asteroid belt",mechanic:.navigate,keys:"",quota:6),
+        .init(name:"Reactor breach",mechanic:.code,keys:"QWERTYUIOP",quota:5),
+        .init(name:"Outer rim",mechanic:.intercept,keys:"ABCDEFGHIJKLMNOPQRSTUVWXYZ",quota:12),
+        .init(name:"Signal relay",mechanic:.music,keys:"ASDFGHJK",quota:4),
+        .init(name:"Cargo manifest",mechanic:.typing,keys:"",quota:3),
+        .init(name:"Numeric blockade",mechanic:.intercept,keys:"1234567890",quota:12),
+        .init(name:"Deep space",mechanic:.navigate,keys:"",quota:8),
+        .init(name:"Cipher vault",mechanic:.code,keys:"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",quota:6),
+        .init(name:"Comet swarm",mechanic:.word,keys:"",quota:8),
+        .init(name:"Emergency dispatch",mechanic:.typing,keys:"",quota:4),
+        .init(name:"Final approach",mechanic:.intercept,keys:"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",quota:16),
+        .init(name:"Last transmission",mechanic:.typing,keys:"",quota:5)
+    ]
+}
+struct ArcadeTarget:Identifiable {
+    let id:Int
+    let text:String
+    var entered = 0
+    var x:Double
+    var y:Double = 0
+    var next:String { String(Array(text)[min(entered,text.count-1)]) }
+}
+struct KeysArcade {
+    var stageIndex = 0
+    var score = 0
+    var lives = 3
+    var streak = 0
+    var cleared = 0
+    var targets:[ArcadeTarget] = []
+    var ship = GridPoint(x:2,y:2)
+    var cargo = GridPoint(x:4,y:0)
+    var rocks:Set<GridPoint> = []
+    var paused = false
+    var over = false
+    var stageClear = false
+    var elapsed = 0.0
+    var feedback = "Ready"
+    var lastHitX = 0.5
+    var lastHitY = 0.5
+    var hitSerial = 0
+    var presses = 0
+    var correct = 0
+    private var spawnClock = 0.0
+    private var serial = 0
+    private var rng = AcademyRandom(seed:1)
+    private var selected:Int?
+    var stage:ArcadeStage { ArcadeStage.all[stageIndex % ArcadeStage.all.count] }
+    var wave:Int { stageIndex / ArcadeStage.all.count + 1 }
+    var speed:Double { min(0.25,0.055 + Double(stageIndex)*0.005) }
+    var nextKey:String? { targets.first(where:{$0.id == selected})?.next ?? targets.first?.next }
+    var reading:ReadingBand = .words
+    var difficulty:ChallengeBand = .standard
+    var gentle:Bool { difficulty == .gentle }
+    mutating func start(seed:UInt64,reading:ReadingBand = .words,difficulty:ChallengeBand = .standard) {
+        self = KeysArcade(); rng = AcademyRandom(seed:seed); self.reading = reading; self.difficulty = difficulty
+        prepare()
+    }
+    mutating func prepare() {
+        targets = []; cleared = 0; stageClear = false; selected = nil; spawnClock = 0; elapsed = 0; ship = GridPoint(x:2,y:2); rocks = []
+        feedback = stage.name
+        if stage.mechanic == .navigate { nextCargo() } else { spawn() }
+    }
+    mutating func advance() {
+        guard stageClear && !over else { return }
+        stageIndex += 1; prepare()
+    }
+    private mutating func nextCargo() {
+        let cells = (0..<25).map{GridPoint(x:$0%5,y:$0/5)}.filter{$0 != ship}.shuffled(using:&rng)
+        cargo = cells[0]; rocks = []
+        if !gentle {
+            for p in cells.dropFirst().prefix(min(7,2+stageIndex/3)) {
+                var candidate = rocks; candidate.insert(p)
+                if KeysEngine.distance(ship,cargo,blocked:candidate) != nil { rocks = candidate }
+            }
+        }
+    }
+    private mutating func spawn() {
+        let keyPool = Array(stage.keys)
+        let text:String
+        switch stage.mechanic {
+        case .intercept: text = String(keyPool[Int(rng.next()%UInt64(keyPool.count))])
+        case .code:
+            text = String((0..<(gentle ? 2 : min(6,3+stageIndex/5))).map{_ in keyPool[Int(rng.next()%UInt64(keyPool.count))]})
+        case .word:
+            let pool = AcademyContent.words(reading); text = pool[Int(rng.next()%UInt64(pool.count))]
+        case .music:
+            let pool = AcademyContent.songbook; let notes = pool[Int(rng.next()%UInt64(pool.count))].notes
+            let count = min(notes.count,gentle ? 4 : 6+stageIndex/4)
+            let offset = Int(rng.next()%UInt64(notes.count-count+1))
+            text = String(notes.dropFirst(offset).prefix(count))
+        case .typing:
+            let pool = AcademyContent.variedTyping(stageIndex < 15 ? 1 : 2,reading:reading,theme:.fleet)
+            text = pool[Int(rng.next()%UInt64(pool.count))]
+        case .navigate:return
+        }
+        let x = Double(rng.next()%700)/1000+0.15
+        targets.append(ArcadeTarget(id:serial,text:text,x:x,y:0.08)); serial += 1
+    }
+    mutating func tick(_ delta:Double) {
+        guard !paused && !over && !stageClear else { return }
+        let dt = max(0,min(0.1,delta)); elapsed += dt
+        guard !gentle && (stage.mechanic == .intercept || stage.mechanic == .word) else { return }
+        for i in targets.indices { targets[i].y += dt*speed*(stage.mechanic == .word ? 0.65 : 1) }
+        let missed = targets.filter{$0.y >= 0.92}.map(\.id)
+        if !missed.isEmpty {
+            targets.removeAll{missed.contains($0.id)}
+            if let id = selected, missed.contains(id) { selected = nil }
+            lives = max(0,lives-missed.count); streak = 0; feedback = "Shield hit!"
+            if lives == 0 { over = true; return }
+        }
+        spawnClock += dt
+        if cleared+targets.count < stage.quota && targets.count < 3 && (targets.isEmpty || spawnClock > max(1.2,3.5-Double(stageIndex)*0.08)) {
+            spawn(); spawnClock = 0
+        }
+    }
+    mutating func handle(_ raw:String) {
+        guard !paused && !over && !stageClear else { return }
+        if stage.mechanic == .navigate {
+            var next = ship
+            switch raw {case "UP":next.y -= 1;case "DOWN":next.y += 1;case "LEFT":next.x -= 1;case "RIGHT":next.x += 1;default:return}
+            guard (0...4).contains(next.x),(0...4).contains(next.y),!rocks.contains(next) else { feedback = "Route blocked";return }
+            ship = next
+            if ship == cargo { score += 100; cleared += 1; feedback = "Cargo rescued"; if cleared < stage.quota {nextCargo()} }
+            checkClear();return
+        }
+        let key = raw == "SPACE" ? " " : stage.mechanic == .typing ? raw : raw.uppercased()
+        presses += 1
+        let index = selected.flatMap{id in targets.firstIndex{$0.id == id}} ?? targets.indices.filter{targets[$0].next == key}.max{targets[$0].y < targets[$1].y}
+        guard let i = index, targets[i].next == key else { streak = 0; feedback = "Try another key";return }
+        correct += 1; streak += 1; score += 10 + min(20,streak/3*2)
+        targets[i].entered += 1
+        if targets[i].entered >= targets[i].text.count {
+            lastHitX = targets[i].x; lastHitY = targets[i].y; hitSerial += 1
+            targets.remove(at:i); selected = nil; cleared += 1; score += 50; feedback = "Target cleared!"
+            if cleared < stage.quota && targets.isEmpty {spawn();spawnClock = 0}
+        } else { selected = targets[i].id; feedback = "Keep going" }
+        checkClear()
+    }
+    private mutating func checkClear() {
+        if cleared >= stage.quota { stageClear = true; targets = []; selected = nil; score += 200; feedback = "Level complete!" }
+    }
+}

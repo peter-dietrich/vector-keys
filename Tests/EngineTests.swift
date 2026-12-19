@@ -91,6 +91,38 @@ import Foundation
         precondition(player.effectiveTheme == .junior)
         player.theme = .classic
         precondition(player.effectiveTheme == .classic)
-        print("PASS: original activities, profile persistence, varied navigation, puzzle and music selection, streaks and theme overrides")
+        // Arcade progression: complete every stage, then enter the next wave.
+        var arcade = KeysArcade()
+        arcade.start(seed:123,difficulty:.gentle)
+        for stage in 0..<ArcadeStage.all.count {
+            precondition(arcade.stageIndex == stage)
+            var steps = 0
+            while !arcade.stageClear {
+                steps += 1; precondition(steps < 2000)
+                if arcade.stage.mechanic == .navigate {
+                    let p = arcade.ship
+                    let d = KeysEngine.distance(p,arcade.cargo,blocked:arcade.rocks)!
+                    let options = [("LEFT",GridPoint(x:p.x-1,y:p.y)),("RIGHT",GridPoint(x:p.x+1,y:p.y)),("UP",GridPoint(x:p.x,y:p.y-1)),("DOWN",GridPoint(x:p.x,y:p.y+1))]
+                    let move = options.first { item in
+                        let q = item.1
+                        return (0...4).contains(q.x) && (0...4).contains(q.y) && !arcade.rocks.contains(q) && KeysEngine.distance(q,arcade.cargo,blocked:arcade.rocks) == d-1
+                    }
+                    precondition(move != nil); arcade.handle(move!.0)
+                } else {
+                    let key = arcade.nextKey!
+                    arcade.handle(key == " " ? "SPACE" : key)
+                }
+            }
+            arcade.advance()
+        }
+        precondition(arcade.wave == 2 && arcade.lives == 3 && arcade.score > 0)
+        arcade.start(seed:7)
+        arcade.paused = true
+        for _ in 0..<1000 { arcade.tick(0.1) }
+        precondition(arcade.lives == 3 && arcade.elapsed == 0)
+        arcade.paused = false
+        for _ in 0..<2000 { arcade.tick(0.1) }
+        precondition(arcade.over && arcade.lives == 0)
+        print("PASS: practice engine and all 18 arcade stages, next wave, pause and shield loss")
     }
 }
