@@ -1,10 +1,11 @@
 import SwiftUI
 import AppKit
 import AVFoundation
+import Security
 
 @main struct VectorKeysApp: App {
     var body: some Scene {
-        WindowGroup("Vector Keys") { KeysWindow().frame(minWidth:860,minHeight:670).preferredColorScheme(.dark) }
+        Window("Vector Keys",id:"vector-keys") { KeysWindow().frame(minWidth:860,minHeight:670).preferredColorScheme(.dark) }
             .defaultSize(width:1080,height:800)
     }
 }
@@ -53,6 +54,52 @@ private struct KeyCapture: NSViewRepresentable {
 }
 private struct KeysWindow: View {
     @State private var setup = PracticeSettings()
+    @State private var arcade = KeysArcade()
+    @State private var arcadeActive = false
+    @State private var custom = false
+    @State private var arcadeDifficulty: ChallengeBand = .standard
+    @State private var arcadeSound = true
+    @State private var sharedStatus = ""
+    @State private var sharedPlayers: [SharedPlayer] = []
+    @AppStorage("VectorKeys.highScore.v1") private var highScore = 0
+    private let arcadeClock = Timer.publish(every:1.0/30.0,on:.main,in:.common).autoconnect()
+    private func newArcade() {
+        game = KeysEngine(); custom = false
+        arcade.start(seed:UInt64.random(in:1...UInt64.max),reading:.words,difficulty:arcadeDifficulty)
+        arcadeActive = true
+    }
+    private func arcadeInput(_ key:String) {
+        if key == "ESCAPE" { if !arcade.over && !arcade.stageClear { arcade.paused.toggle() }; return }
+        if arcade.stageClear && key == "SPACE" { arcade.advance(); return }
+        let prior = arcade.correct
+        let musical = arcade.stage.mechanic == .music
+        arcade.handle(key)
+        if musical && arcadeSound && arcade.correct > prior { AcademyTone.shared.play(key.uppercased()) }
+        if arcade.score > highScore { highScore = arcade.score }
+    }
+    private func openCustom() {
+        arcadeActive = false; game = KeysEngine(); custom = true
+        do {
+            sharedPlayers = try SharedPlayer.read()
+            sharedStatus = sharedPlayers.isEmpty ? "No existing Vector Barrage players found on this Mac." : "Existing local players available."
+        } catch {
+            sharedStatus = "Existing player list unavailable: " + error.localizedDescription
+        }
+    }
+    private func selectShared(_ entry:SharedPlayer) {
+        if !players.contains(where:{$0.id == entry.id}) {
+            var p = AcademyPlayer(name:entry.name); p.id = entry.id
+            switch entry.age {
+            case "3–5","6–8","9–12": p.age = .child; p.reading = .letters; p.challenge = .gentle
+            case "13–17": p.age = .teen
+            case "18–64": p.age = .adult
+            case "65–79","80+": p.age = .senior; p.largeText = true
+            default:break
+            }
+            players.append(p); persist()
+        }
+        selectedID = entry.id; level = player?.unlocked ?? 1
+    }
     @State private var game = KeysEngine()
     @State private var showHelp = false
     @State private var players = PlayerVault.load()
@@ -103,6 +150,7 @@ private struct KeysWindow: View {
     private var panel: Color { theme == .junior ? Color(red:0.12,green:0.20,blue:0.35) : theme == .arcade ? Color(red:0.15,green:0.07,blue:0.23) : Color(red:0.07,green:0.15,blue:0.20) }
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     private func receive(_ key: String) {
+        if arcadeActive { arcadeInput(key); return }
         if key == "ESCAPE" { game.togglePause(now:now) }
         else {
             let note = game.running && !game.paused && game.settings.activity == .music && game.prompt.uppercased() == key
@@ -116,34 +164,162 @@ private struct KeysWindow: View {
             HStack {
                 VStack(alignment:.leading,spacing:3) {
                     Text("VECTOR KEYS").font(.system(.largeTitle,design:.monospaced).bold()).foregroundStyle(aqua)
-                    Text("From your first keystroke to keyboard mastery.").font(.caption).foregroundStyle(.secondary)
+                    Text("ARCADE / MACOS").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if game.running {
+                if arcadeActive {
+                    Button(arcade.paused ? "Resume" : "Pause") { arcade.paused.toggle() }.disabled(arcade.over || arcade.stageClear)
+                    Button("New Game") { newArcade() }
+                    Button("Title Screen") { arcadeActive = false; custom = false }
+                } else if game.running {
                     Button(game.paused ? "Resume" : "Pause") { game.togglePause(now:now) }
                     Button("End session") { game.end(now:now); saveResult() }
                 }
-                Button("Help") { if game.running && !game.paused { game.togglePause(now:now) }; showHelp = true }
+                if !arcadeActive && !game.running {
+                    Button(custom ? "Arcade" : "Custom Game") {
+                        if custom { custom = false; game = KeysEngine() } else { openCustom() }
+                    }
+                }
+                Button("Help") { if arcadeActive && !arcade.stageClear && !arcade.over { arcade.paused = true }; if game.running && !game.paused { game.togglePause(now:now) }; showHelp = true }
             }
             Divider()
-            if game.running { playing }
+            if arcadeActive { arcadePlay }
+            else if game.running { playing }
             else if game.finished { results }
-            else { menu }
+            else if custom { menu }
+            else { arcadeTitle }
             HStack {
-                Text("FUNCITY • KEYBOARD PRACTICE").font(.caption.monospaced()).foregroundStyle(.secondary)
+                Text("FUN CITY • VECTOR KEYS").font(.caption.monospaced()).foregroundStyle(.secondary)
                 Spacer()
-                Text("2026.12.18c").font(.caption.monospaced()).foregroundStyle(.secondary)
+                Text("2026.12.19d").font(.caption.monospaced()).foregroundStyle(.secondary)
             }
         }.padding(22).frame(maxWidth:.infinity,maxHeight:.infinity)
          .background(LinearGradient(colors:[panel,Color(red:0.025,green:0.035,blue:0.08)],startPoint:.topLeading,endPoint:.bottomTrailing))
-         .background(KeyCapture(enabled:game.running && !showHelp,exactText:game.settings.activity == .typing,receive:receive))
+         .background(KeyCapture(enabled:(arcadeActive || game.running) && !showHelp,exactText:arcadeActive ? arcade.stage.mechanic == .typing : game.settings.activity == .typing,receive:receive))
+         .onReceive(arcadeClock) { _ in
+            if arcadeActive && NSApp.isActive && !showHelp { arcade.tick(1.0/30.0) }
+         }
          .sheet(isPresented:$showHelp) { help }
          .sheet(isPresented:$editing) { profileEditor }
+    }
+    private var arcadeTitle: some View {
+        ZStack {
+            Starfield(seed:9821,tint:.cyan,quiet:false)
+            VStack(spacing:18) {
+                Image(systemName:"arcade.stick.console.fill").font(.system(size:70)).foregroundStyle(.cyan)
+                Text("VECTOR KEYS").font(.system(size:64,weight:.black,design:.monospaced)).foregroundStyle(.white)
+                Text("DEFEND • RESCUE • DECODE • TYPE").font(.headline.monospaced()).foregroundStyle(.cyan)
+                Text("18 levels. Six gameplay mechanics. Endless waves.").font(.title3)
+                Text("HIGH SCORE  \(highScore)").font(.title2.monospacedDigit().bold()).foregroundStyle(.yellow)
+                Picker("Difficulty",selection:$arcadeDifficulty) { ForEach(ChallengeBand.allCases){Text($0.rawValue).tag($0)} }.pickerStyle(.segmented).frame(width:360)
+                Toggle("Sound",isOn:$arcadeSound).toggleStyle(.checkbox)
+                Button("NEW GAME") { newArcade() }.buttonStyle(.borderedProminent).tint(.cyan).controlSize(.large)
+                Button("Custom Game") { openCustom() }.buttonStyle(.bordered)
+                Text("Press the letters on incoming targets. Arrow keys steer. Space advances levels.").font(.caption).foregroundStyle(.secondary)
+            }.padding(22)
+        }.clipShape(RoundedRectangle(cornerRadius:16))
+    }
+    private var arcadePlay: some View {
+        VStack(spacing:10) {
+            HStack {
+                Text("LEVEL \(arcade.stageIndex+1)  •  \(arcade.stage.name.uppercased())").font(.headline.monospaced()).foregroundStyle(.cyan)
+                Spacer()
+                Text("SCORE \(arcade.score)").font(.headline.monospacedDigit())
+                Text("SHIELDS \(arcade.lives)").font(.headline.monospacedDigit()).foregroundStyle(.orange)
+                Text("COMBO \(arcade.streak)").font(.headline.monospacedDigit()).foregroundStyle(.green)
+            }
+            ProgressView(value:Double(arcade.cleared),total:Double(arcade.stage.quota)).tint(.cyan)
+            GeometryReader { geo in
+                ZStack {
+                    Starfield(seed:UInt64(arcade.stageIndex+1)*913,tint:.cyan,quiet:false)
+                    if arcade.stage.mechanic == .navigate {
+                        arcadeGrid.frame(width:min(geo.size.width,geo.size.height)*0.9,height:min(geo.size.width,geo.size.height)*0.9)
+                    } else {
+                        arcadeTargets(size:geo.size)
+                    }
+                    if arcade.paused || arcade.over || arcade.stageClear {
+                        VStack(spacing:14) {
+                            Text(arcade.over ? "GAME OVER" : arcade.stageClear ? "LEVEL COMPLETE" : "PAUSED").font(.system(size:38,weight:.black,design:.monospaced)).foregroundStyle(.cyan)
+                            Text(arcade.over ? "Final score \(arcade.score)" : arcade.stageClear ? "Next: " + ArcadeStage.all[(arcade.stageIndex+1)%ArcadeStage.all.count].name : "Ready when you are.").font(.title2)
+                            Button(arcade.over ? "Play Again" : arcade.stageClear ? "Next Level" : "Resume") {
+                                if arcade.over { newArcade() } else if arcade.stageClear { arcade.advance() } else { arcade.paused = false }
+                            }.buttonStyle(.borderedProminent).tint(.cyan).controlSize(.large)
+                            Button("Title Screen") { arcadeActive = false; custom = false }
+                        }.padding(35).background(Color.black.opacity(0.92),in:RoundedRectangle(cornerRadius:14))
+                    }
+                }.clipped()
+            }.clipShape(RoundedRectangle(cornerRadius:12))
+            Text(arcadeInstruction).font(.headline).foregroundStyle(.cyan)
+            Text(arcade.feedback + "  •  Escape pauses").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    private var arcadeInstruction:String {
+        switch arcade.stage.mechanic {
+        case .intercept: return "Shoot incoming targets by pressing their keys."
+        case .navigate: return "Use arrow keys to rescue cargo. Avoid orange asteroids."
+        case .code: return "Enter the access code to open the gate."
+        case .word: return "Type each incoming word before it reaches your shields."
+        case .music: return "Repeat the musical key sequence."
+        case .typing: return "Transmit the exact message, including spaces and punctuation."
+        }
+    }
+    private func arcadeTargets(size:CGSize)->some View {
+        ZStack {
+            if arcade.stage.mechanic == .intercept || arcade.stage.mechanic == .word {
+                ForEach(arcade.targets) { t in
+                    VStack(spacing:3) {
+                        Image(systemName:"scope").font(.system(size:38)).foregroundStyle(.orange)
+                        (Text(String(t.text.prefix(t.entered))).foregroundColor(.green) + Text(String(t.text.dropFirst(t.entered))).foregroundColor(.white))
+                            .font(.system(size:24,weight:.heavy,design:.monospaced))
+                    }.position(x:CGFloat(t.x)*size.width,y:CGFloat(t.y)*size.height)
+                }
+                VStack { Spacer(); Rectangle().fill(Color.cyan.opacity(0.6)).frame(height:2); Image(systemName:"paperplane.fill").font(.system(size:40)).rotationEffect(.degrees(-45)).foregroundStyle(.cyan) }.padding(10)
+                if arcade.hitSerial > 0 {
+                    Image(systemName:"sparkle").font(.system(size:46)).foregroundStyle(.yellow)
+                        .position(x:CGFloat(arcade.lastHitX)*size.width,y:CGFloat(arcade.lastHitY)*size.height)
+                        .id(arcade.hitSerial)
+                }
+            } else if let t = arcade.targets.first {
+                VStack(spacing:20) {
+                    Image(systemName:arcade.stage.mechanic == .music ? "music.note.list" : arcade.stage.mechanic == .code ? "lock.shield" : "antenna.radiowaves.left.and.right")
+                        .font(.system(size:78)).foregroundStyle(.cyan)
+                    (Text(String(t.text.prefix(t.entered))).foregroundColor(.green) + Text(String(t.text.dropFirst(t.entered))).foregroundColor(.white))
+                        .font(.system(size:arcade.stage.mechanic == .typing ? 29 : 44,weight:.bold,design:.monospaced)).multilineTextAlignment(.center)
+                    if arcade.stage.mechanic == .music {
+                        HStack(spacing:5) {
+                            ForEach(Array("ASDFGHJK").map(String.init),id:\.self) { key in
+                                Text(key).font(.title2.bold()).frame(width:48,height:95)
+                                    .background(t.next == key ? Color.green : Color.white,in:RoundedRectangle(cornerRadius:5)).foregroundStyle(.black)
+                            }
+                        }
+                    }
+                }.padding(24)
+            }
+        }
+    }
+    private var arcadeGrid: some View {
+        Canvas { context,size in
+            let cell = min(size.width,size.height)/5
+            for y in 0..<5 { for x in 0..<5 {
+                let p = GridPoint(x:x,y:y)
+                let rect = CGRect(x:CGFloat(x)*cell,y:CGFloat(y)*cell,width:cell,height:cell)
+                context.stroke(Path(rect),with:.color(.cyan.opacity(0.25)))
+                if arcade.rocks.contains(p) { context.fill(Path(ellipseIn:rect.insetBy(dx:cell*0.18,dy:cell*0.18)),with:.color(.orange)) }
+                if p == arcade.cargo { context.fill(Path(roundedRect:rect.insetBy(dx:cell*0.24,dy:cell*0.24),cornerRadius:6),with:.color(.green)) }
+                if p == arcade.ship {
+                    var ship = Path(); ship.move(to:CGPoint(x:rect.midX,y:rect.minY+cell*0.17))
+                    ship.addLine(to:CGPoint(x:rect.maxX-cell*0.15,y:rect.maxY-cell*0.18))
+                    ship.addLine(to:CGPoint(x:rect.midX,y:rect.midY+cell*0.1))
+                    ship.addLine(to:CGPoint(x:rect.minX+cell*0.15,y:rect.maxY-cell*0.18)); ship.closeSubpath()
+                    context.fill(ship,with:.color(.cyan))
+                }
+            } }
+        }.accessibilityLabel("Ship column \(arcade.ship.x+1), row \(arcade.ship.y+1). Cargo column \(arcade.cargo.x+1), row \(arcade.cargo.y+1).")
     }
     private var menu: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:18) {
-                expeditionBanner
+                Text("CUSTOM GAME").font(.title.bold())
                 profilePanel
                 Picker("Learning path",selection:$adventure) { Text("Adventure").tag(true); Text("Free practice").tag(false) }.pickerStyle(.segmented)
                 Text("Choose your experience").font(.title2.bold())
@@ -190,7 +366,7 @@ private struct KeysWindow: View {
                         Toggle("Show keyboard guidance",isOn:$setup.showHints)
                         Toggle("Large prompts",isOn:$setup.largeText)
                     }
-                    if setup.activity == .navigator { Text("Navigation uses six fixed beacons.").font(.caption).foregroundStyle(.secondary) }
+                    if setup.activity == .navigator { Text("Navigation uses varied beacons.").font(.caption).foregroundStyle(.secondary) }
                     Text("Use your physical keyboard. Untimed practice; named profiles save aggregate results locally. Guest practice saves nothing. Keyboard illustration assumes US QWERTY, while letter recognition follows the active macOS layout.").font(.caption).foregroundStyle(.secondary)
                 }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:10))
                 Button(adventure ? "Launch level \(level)" : "Start practice") { start() }.disabled(adventure && setup.experience != .therapy && level > (player?.unlocked ?? guestUnlocked)).buttonStyle(.borderedProminent).tint(aqua).controlSize(.large)
@@ -249,9 +425,15 @@ private struct KeysWindow: View {
                     Text("Guest — no saved progress").tag(nil as UUID?)
                     ForEach(players) { p in Text(p.name).tag(Optional(p.id)) }
                 }.onChange(of:selectedID) { _ in level = player?.unlocked ?? guestUnlocked }
-                Button("New player") { draft = AcademyPlayer(name:""); editing = true }
+                if sharedPlayers.isEmpty { Button("New player") { draft = AcademyPlayer(name:""); editing = true } }
                 if let p = player { Button("Edit player") { draft = p; editing = true } }
             }
+            if !sharedPlayers.isEmpty {
+                Menu("Select existing local player") {
+                    ForEach(sharedPlayers) { entry in Button(entry.name) { selectShared(entry) } }
+                }
+            }
+            if !sharedStatus.isEmpty { Text(sharedStatus).font(.caption).foregroundStyle(.secondary) }
             if let p = player {
                 HStack {
                     metric("Level unlocked","\(p.unlocked)/\(AcademyLevel.all.count)")
@@ -299,7 +481,7 @@ private struct KeysWindow: View {
     }
     private var levelMap: some View {
         VStack(alignment:.leading,spacing:10) {
-            Text("VECTOR FLEET ACADEMY").font(.title2.bold()).foregroundStyle(aqua)
+            Text("KEYBOARD SKILL LEVELS").font(.title2.bold()).foregroundStyle(aqua)
             Text("Complete a level to unlock the next. Speed is never a requirement. Therapy can select any level.").font(.caption).foregroundStyle(.secondary)
             LazyVGrid(columns:[GridItem(.adaptive(minimum:240))],spacing:8) {
                 ForEach(AcademyLevel.all) { l in
@@ -491,7 +673,7 @@ private struct KeysWindow: View {
                         Button("Next level") { level += 1; start() }.buttonStyle(.borderedProminent)
                     }
                     Button("Practice again") { start() }
-                    Button("Return to academy") { game = KeysEngine() }
+                    Button("Return to Custom Game") { game = KeysEngine() }
                 }
             }
         }
@@ -573,5 +755,28 @@ private struct Starfield: View {
             context.fill(Path(ellipseIn:planet),with:.color(tint.opacity(0.12)))
             context.stroke(Path(ellipseIn:planet),with:.color(tint.opacity(0.45)),lineWidth:1.5)
         }.accessibilityHidden(true)
+    }
+}
+
+
+// Read-only interoperability with the previously shipped Barrage registry.
+// macOS can require explicit Keychain authorization. Never overwrite this item,
+// copy its medical fields, or bypass a denied access request.
+private struct SharedPlayer: Codable, Identifiable {
+    let id:UUID
+    let name:String
+    let age:String
+    static func read() throws -> [SharedPlayer] {
+        let query:[String:Any] = [kSecClass as String:kSecClassGenericPassword,
+            kSecAttrService as String:"io.vectorbarrage.game.local-players",
+            kSecAttrAccount as String:"profiles-v1",kSecAttrSynchronizable as String:false,
+            kSecReturnData as String:true,kSecMatchLimit as String:kSecMatchLimitOne]
+        var result:CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary,&result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess,let data = result as? Data else {
+            throw NSError(domain:NSOSStatusErrorDomain,code:Int(status))
+        }
+        return try JSONDecoder().decode([SharedPlayer].self,from:data).sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}
     }
 }
